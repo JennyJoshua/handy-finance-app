@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
   actions: write
 
 concurrency:
@@ -17,10 +18,19 @@ concurrency:
 
 jobs:
   extract:
+    if: github.ref == 'refs/heads/main'
     name: Validate and extract ZIPs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Create isolated work branch
+        run: |
+          BRANCH="automation/inbox-${GITHUB_RUN_ID}"
+          git switch -c "$BRANCH"
+          echo "WORK_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
       - name: Validate and extract
         id: extract
@@ -138,23 +148,28 @@ jobs:
               print("No ZIP files found in _inbox/")
           PY
 
-      - name: Commit changes
+      - name: Commit changes and open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if git diff --cached --quiet; then
-            echo "Nothing to commit"
+            echo "Nothing to propose"
             exit 0
           fi
           git commit -m "Process inbox ZIP(s)"
-          git push
+          git push --set-upstream origin "$WORK_BRANCH"
+          gh pr create --base main --head "$WORK_BRANCH" \\
+            --title "Process inbox ZIP results" \\
+            --body "Automated ZIP inbox processing proposal. Validated extracted files and rejection reports are proposed for review. No direct write to main, merge, or deployment occurs."
 
       - name: Start Android CI
         if: steps.extract.outputs.extracted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run android-build.yml --ref "${GITHUB_REF_NAME}" || echo "Could not start Android CI (is android-build.yml in .github/workflows?)"
+        run: gh workflow run android-build.yml --ref "$WORK_BRANCH" || echo "Could not start Android CI (is android-build.yml in .github/workflows?)"
 
       - name: Fail if a ZIP was rejected
         if: steps.extract.outputs.rejected == 'true'
